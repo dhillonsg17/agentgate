@@ -17,7 +17,7 @@ const maxInput = 16 << 20
 
 // Decider returns a verdict for a pre-phase event.
 type Decider interface {
-	Decide(event.Event) (decision event.Decision, rule, reason string)
+	Decide(event.Event) event.Verdict
 }
 
 // Recorder persists an event.
@@ -30,6 +30,9 @@ type Handler struct {
 	Decider  Decider
 	Recorder Recorder
 	Now      func() time.Time
+	// ProjectDir is the project root ($CLAUDE_PROJECT_DIR). The event's cwd
+	// can move around inside it as the agent runs cd.
+	ProjectDir string
 }
 
 // Run reads one hook payload from r and writes Claude Code's expected
@@ -52,9 +55,10 @@ func (h Handler) Run(r io.Reader, w io.Writer) error {
 	if err != nil {
 		return err
 	}
+	ev.ProjectDir = h.ProjectDir
 
 	if ev.Phase == event.PhasePre {
-		ev.Decision, ev.Rule, ev.Reason = h.Decider.Decide(ev)
+		ev.Verdict = h.Decider.Decide(ev)
 	}
 	// Record before answering: if the audit write fails we want the caller to
 	// know, rather than letting an unaudited action through silently.
@@ -88,6 +92,6 @@ func writeDecision(w io.Writer, d event.Decision, reason string) error {
 // fail-open fallback.
 type AllowAll struct{}
 
-func (AllowAll) Decide(event.Event) (event.Decision, string, string) {
-	return event.Allow, "", ""
+func (AllowAll) Decide(event.Event) event.Verdict {
+	return event.Verdict{Decision: event.Allow}
 }

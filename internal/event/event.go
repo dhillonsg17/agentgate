@@ -38,6 +38,7 @@ type Event struct {
 	ToolUseID      string `json:"tool_use_id"`
 	SubagentID     string `json:"subagent_id,omitempty"`
 	CWD            string `json:"cwd"`
+	ProjectDir     string `json:"project_dir,omitempty"`
 	PermissionMode string `json:"permission_mode,omitempty"`
 
 	// The action itself.
@@ -45,12 +46,18 @@ type Event struct {
 	Input json.RawMessage `json:"input"`
 
 	// Verdict (pre phase only).
-	Decision Decision `json:"decision,omitempty"`
-	Reason   string   `json:"reason,omitempty"`
-	Rule     string   `json:"rule,omitempty"`
+	Verdict
 
 	// Outcome (post phases only). The tool's full output is deliberately not
 	// stored: it can be large and may itself contain secrets.
 	Error      string `json:"error,omitempty"`
 	DurationMS int64  `json:"duration_ms,omitempty"`
+}
+
+// Verdict is a policy decision and why it was made.
+type Verdict struct {
+	Decision Decision `json:"decision,omitempty"`
+	Rule     string   `json:"rule,omitempty"`     // id of the deciding rule; "" if none matched
+	Severity string   `json:"severity,omitempty"` // low, medium, high, critical
+	Reason   string   `json:"reason,omitempty"`
 }

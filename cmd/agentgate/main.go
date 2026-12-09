@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 
 	"github.com/dhillonsg17/agentgate/internal/hook"
+	"github.com/dhillonsg17/agentgate/internal/policy"
 )
 
 const usage = `agentgate: identity, policy and audit for AI agent actions
@@ -33,9 +34,15 @@ func main() {
 }
 
 func runHook() int {
+	engine, err := loadEngine()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "agentgate: %v\n", err)
+		return 1
+	}
 	h := hook.Handler{
-		Decider:  hook.AllowAll{},
-		Recorder: hook.FileRecorder{Path: logPath()},
+		Decider:    engine,
+		Recorder:   hook.FileRecorder{Path: logPath()},
+		ProjectDir: os.Getenv("CLAUDE_PROJECT_DIR"),
 	}
 	if err := h.Run(os.Stdin, os.Stdout); err != nil {
 		// Exit 1 is a non-blocking error for Claude Code: the tool call
@@ -44,6 +51,27 @@ func runHook() int {
 		return 1
 	}
 	return 0
+}
+
+// loadEngine loads $AGENTGATE_POLICY, or the built-in default policy.
+func loadEngine() (*policy.Engine, error) {
+	var (
+		p   *policy.Policy
+		err error
+	)
+	if path := os.Getenv("AGENTGATE_POLICY"); path != "" {
+		p, err = policy.Load(path)
+	} else {
+		p, err = policy.Default()
+	}
+	if err != nil {
+		return nil, err
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, err
+	}
+	return policy.NewEngine(p, home), nil
 }
 
 // logPath is where events are appended: $AGENTGATE_LOG, or

@@ -18,8 +18,8 @@ type fixedDecider struct {
 	reason string
 }
 
-func (f fixedDecider) Decide(event.Event) (event.Decision, string, string) {
-	return f.d, "test-rule", f.reason
+func (f fixedDecider) Decide(event.Event) event.Verdict {
+	return event.Verdict{Decision: f.d, Rule: "test-rule", Reason: f.reason}
 }
 
 type memRecorder struct {

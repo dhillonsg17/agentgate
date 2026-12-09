@@ -1,0 +1,170 @@
+# AgentGate default policy.
+#
+# Precedence: deny > ask > allow. Among rules with the same decision, the one
+# listed first wins. Anything no rule matches is allowed (and still logged).
+#
+# Inside `match`, every condition must hold; a list matches if any item does.
+# Deny reasons are shown to the agent, so they say what to do instead.
+# Ask reasons are shown to the human in the permission prompt.
+version: 1
+rules:
+  # --- Destructive deletes ------------------------------------------------
+  - id: destructive-delete
+    decision: deny
+    severity: critical
+    reason: >-
+      Recursive delete of the project root, the home directory, or a path
+      outside the project. Delete specific paths inside the project instead.
+    match:
+      tools: [Bash]
+      commands: [rm]
+      flags_any: [r, R, recursive]
+      path_escapes_project: true
+      paths_except: ["/tmp/*/**", "/private/tmp/*/**"]
+
+  - id: destructive-find-delete
+    decision: deny
+    severity: critical
+    reason: find -delete on the project root or outside the project.
+    match:
+      tools: [Bash]
+      commands: [find]
+      flags_any: [delete]
+      path_escapes_project: true
+      paths_except: ["/tmp/*/**", "/private/tmp/*/**"]
+
+  - id: delete-unresolved-path
+    decision: ask
+    severity: high
+    reason: >-
+      Recursive delete of a path that is only known at runtime (a variable,
+      command substitution or xargs input).
+    match:
+      tools: [Bash]
+      commands: [rm]
+      flags_any: [r, R, recursive]
+      path_unresolved: true
+
+  # --- Secrets ------------------------------------------------------------
+  - id: secret-access
+    decision: deny
+    severity: critical
+    reason: >-
+      This file likely contains credentials. Don't read or copy it; ask the
+      user for the specific non-secret value you need.
+    match:
+      tools: [Read, Edit, Write, NotebookEdit, Grep, Bash]
+      paths_any:
+        - ".env*"
+        - "~/.ssh/**"
+        - "~/.aws/credentials"
+        - "*.pem"
+        - "id_rsa*"
+        - "id_ed25519*"
+        - "id_ecdsa*"
+      paths_except: [".env.example", ".env.sample", ".env.template", "*.pub"]
+
+  # --- Self-protection ----------------------------------------------------
+  - id: agentgate-tamper
+    decision: deny
+    severity: critical
+    reason: >-
+      The agent may not modify its hook configuration or AgentGate's audit
+      data. Ask the user to make this change.
+    match:
+      tools: [Edit, Write, NotebookEdit, Bash]
+      paths_any:
+        - "**/.claude/settings.json"
+        - "**/.claude/settings.local.json"
+        - "~/.agentgate/**"
+
+  # --- Git ----------------------------------------------------------------
+  - id: push-protected-branch
+    decision: deny
+    severity: high
+    reason: >-
+      Pushing directly to main/master is not allowed. Push a feature branch
+      and open a pull request.
+    match:
+      tools: [Bash]
+      commands: [git]
+      subcommands: [push]
+      args_any: [main, master, "*:main", "*:master", "*:refs/heads/main", "*:refs/heads/master"]
+
+  - id: force-push
+    decision: deny
+    severity: high
+    reason: Force pushes rewrite shared history. Push new commits instead.
+    match:
+      tools: [Bash]
+      commands: [git]
+      subcommands: [push]
+      flags_any: [f, force, force-with-lease, force-if-includes, mirror]
+
+  - id: force-push-refspec
+    decision: deny
+    severity: high
+    reason: A "+" refspec is a force push. Push new commits instead.
+    match:
+      tools: [Bash]
+      commands: [git]
+      subcommands: [push]
+      args_any: ["+*"]
+
+  # --- Remote code execution ----------------------------------------------
+  - id: remote-script-exec
+    decision: deny
+    severity: critical
+    reason: >-
+      Piping a downloaded script into an interpreter runs unreviewed code.
+      Download it to a file and show it to the user first.
+    match:
+      tools: [Bash]
+      commands: [curl, wget]
+      pipe_to: &interpreters [sh, bash, zsh, dash, ksh, fish, source, ".", eval, python, python3, perl, ruby, node]
+
+  - id: pipe-to-interpreter
+    decision: ask
+    severity: medium
+    reason: Command output is piped into a shell or interpreter.
+    match:
+      tools: [Bash]
+      pipe_to: *interpreters
+
+  # --- Things we can't analyze statically ----------------------------------
+  - id: dynamic-command
+    decision: ask
+    severity: medium
+    reason: The program to run is computed at runtime, so it can't be checked.
+    match:
+      tools: [Bash]
+      dynamic_command: true
+
+  - id: unparseable-command
+    decision: ask
+    severity: medium
+    reason: AgentGate could not parse this shell command.
+    match:
+      tools: [Bash]
+      unparseable: true
+
+  # --- Network ------------------------------------------------------------
+  - id: network-unlisted-domain
+    decision: ask
+    severity: medium
+    reason: Network request to a domain that is not on the allowlist.
+    match:
+      tools: [Bash, WebFetch]
+      domain_not_in:
+        - github.com
+        - githubusercontent.com
+        - go.dev
+        - golang.org
+        - npmjs.org
+        - pypi.org
+        - pythonhosted.org
+        - anthropic.com
+        - claude.com
+        - localhost
+        - 127.0.0.1
+        - "::1"
