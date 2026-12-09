@@ -1,0 +1,1 @@
+{"session_id":"sess-1","cwd":"/work/proj","permission_mode":"default","hook_event_name":"PostToolUseFailure","tool_name":"Bash","tool_input":{"command":"false"},"tool_use_id":"toolu_03","error":"Exit code 1","is_interrupt":false}

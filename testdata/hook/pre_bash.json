@@ -1,0 +1,1 @@
+{"session_id":"sess-1","transcript_path":"/tmp/t.jsonl","cwd":"/work/proj","permission_mode":"default","effort":"medium","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"rm -rf build","description":"Remove build dir","timeout":120000,"run_in_background":false},"tool_use_id":"toolu_01"}

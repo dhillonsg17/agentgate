@@ -1,0 +1,56 @@
+// Package event defines the canonical audit record that flows from the hook
+// to the server and into the store. Every other package speaks this type, so
+// the wire format of a specific agent (Claude Code today) stays inside the
+// hook package.
+package event
+
+import (
+	"encoding/json"
+	"time"
+)
+
+// Phase is where in a tool call's lifecycle an event was observed.
+type Phase string
+
+const (
+	PhasePre         Phase = "pre"          // before the tool runs; a decision is made
+	PhasePostSuccess Phase = "post_success" // tool ran and succeeded
+	PhasePostFailure Phase = "post_failure" // tool ran and failed
+)
+
+// Decision is the policy verdict for a pre-phase event.
+type Decision string
+
+const (
+	Allow Decision = "allow"
+	Ask   Decision = "ask"
+	Deny  Decision = "deny"
+)
+
+// Event is one observed agent action.
+type Event struct {
+	Time  time.Time `json:"time"`
+	Phase Phase     `json:"phase"`
+
+	// Agent context.
+	Agent          string `json:"agent"`      // e.g. "claude-code"
+	SessionID      string `json:"session_id"` // agent session
+	ToolUseID      string `json:"tool_use_id"`
+	SubagentID     string `json:"subagent_id,omitempty"`
+	CWD            string `json:"cwd"`
+	PermissionMode string `json:"permission_mode,omitempty"`
+
+	// The action itself.
+	Tool  string          `json:"tool"`
+	Input json.RawMessage `json:"input"`
+
+	// Verdict (pre phase only).
+	Decision Decision `json:"decision,omitempty"`
+	Reason   string   `json:"reason,omitempty"`
+	Rule     string   `json:"rule,omitempty"`
+
+	// Outcome (post phases only). The tool's full output is deliberately not
+	// stored: it can be large and may itself contain secrets.
+	Error      string `json:"error,omitempty"`
+	DurationMS int64  `json:"duration_ms,omitempty"`
+}
