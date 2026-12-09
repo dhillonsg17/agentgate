@@ -1,0 +1,22 @@
+version: "2"
+linters:
+  enable:
+    - staticcheck
+    - errcheck
+    - govet
+    - ineffassign
+    - unused
+    - misspell
+    - bodyclose
+  settings:
+    errcheck:
+      # `defer x.Close()` on read-side resources is idiomatic Go. Where a
+      # Close error matters (writes), the code checks it explicitly.
+      exclude-functions:
+        - (io.Closer).Close
+        - (*os.File).Close
+        - (*database/sql.Rows).Close
+        - (*github.com/dhillonsg17/agentgate/internal/store.Store).Close
+formatters:
+  enable:
+    - gofmt

@@ -25,10 +25,11 @@ type claudeInput struct {
 	DurationMS     int64           `json:"duration_ms"` // PostToolUse(Failure)
 }
 
-// claudeOutput is what a PreToolUse hook prints on stdout (with exit 0) to
-// make a permission decision.
+// claudeOutput is what the hook prints on stdout (with exit 0): an optional
+// PreToolUse permission decision and an optional warning shown to the user.
 type claudeOutput struct {
-	HookSpecificOutput claudeDecision `json:"hookSpecificOutput"`
+	HookSpecificOutput *claudeDecision `json:"hookSpecificOutput,omitempty"`
+	SystemMessage      string          `json:"systemMessage,omitempty"`
 }
 
 type claudeDecision struct {
@@ -64,7 +65,23 @@ func (in claudeInput) toEvent(now time.Time) (event.Event, error) {
 		PermissionMode: in.PermissionMode,
 		Tool:           in.ToolName,
 		Input:          in.ToolInput,
-		Error:          in.Error,
+		Error:          truncate(in.Error, maxErrorLen),
 		DurationMS:     in.DurationMS,
 	}, nil
+}
+
+// maxErrorLen caps the stored error. Claude Code's error string includes the
+// tool's stderr, which can be long or contain secrets; the first line
+// ("Exit code N") plus a short excerpt is enough for an audit trail.
+const maxErrorLen = 256
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	// Don't cut a UTF-8 sequence in half.
+	for n > 0 && n < len(s) && s[n]&0xC0 == 0x80 {
+		n--
+	}
+	return s[:n] + "...[truncated]"
 }

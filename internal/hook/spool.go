@@ -9,9 +9,9 @@ import (
 	"github.com/dhillonsg17/agentgate/internal/event"
 )
 
-// FileRecorder appends events as JSON lines to a local file. In later steps
-// it becomes the spool the hook writes to when the server is unreachable.
-type FileRecorder struct {
+// Spool appends events as JSON lines to a local file when the server is
+// unreachable. The server replays and removes it (server.ReplaySpool).
+type Spool struct {
 	Path string
 }
 
@@ -19,7 +19,7 @@ type FileRecorder struct {
 // several hook processes can append at once. With O_APPEND each write(2)
 // lands atomically at end-of-file on a local filesystem, so we marshal the
 // whole line first and issue exactly one Write to avoid interleaving.
-func (f FileRecorder) Record(ev event.Event) error {
+func (f Spool) Record(ev event.Event) error {
 	line, err := json.Marshal(ev)
 	if err != nil {
 		return err

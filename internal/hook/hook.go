@@ -1,8 +1,13 @@
 // Package hook implements the `agentgate hook` subcommand: the policy
 // enforcement point that Claude Code executes around every tool call.
+//
+// The hook asks the server for a verdict. If the server can't be reached it
+// falls back according to FailMode, and spools the event to a local file
+// that the server replays later, so the audit trail has no holes.
 package hook
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -25,19 +30,49 @@ type Recorder interface {
 	Record(event.Event) error
 }
 
-// Handler wires a Decider and Recorder to Claude Code's hook protocol.
+// Submitter sends an event to the server and returns its verdict.
+type Submitter interface {
+	Submit(context.Context, event.Event) (event.Verdict, error)
+}
+
+// FailMode says what to do when the server is unreachable.
+type FailMode string
+
+const (
+	FailOpen   FailMode = "open"   // allow without a policy check
+	FailClosed FailMode = "closed" // deny every action
+	FailLocal  FailMode = "local"  // evaluate the policy in the hook (default)
+)
+
+// ParseFailMode validates a fail mode string; "" means FailLocal.
+func ParseFailMode(s string) (FailMode, error) {
+	switch m := FailMode(s); m {
+	case "":
+		return FailLocal, nil
+	case FailOpen, FailClosed, FailLocal:
+		return m, nil
+	}
+	return "", fmt.Errorf("fail mode must be open, closed or local, got %q", s)
+}
+
+// Handler wires the server, the local fallback and the spool to Claude
+// Code's hook protocol.
 type Handler struct {
-	Decider  Decider
-	Recorder Recorder
-	Now      func() time.Time
+	Server   Submitter
+	Spool    Recorder
+	FailMode FailMode
+	// Local loads the policy for FailLocal. It is only called when the server
+	// is unreachable, so the common path doesn't pay to parse the policy.
+	Local func() (Decider, error)
 	// ProjectDir is the project root ($CLAUDE_PROJECT_DIR). The event's cwd
 	// can move around inside it as the agent runs cd.
 	ProjectDir string
+	Timeout    time.Duration // server round trip; default 500ms
+	Now        func() time.Time
 }
 
 // Run reads one hook payload from r and writes Claude Code's expected
-// response to w. A returned error means the hook failed; the caller decides
-// what that means for the tool call (see fail modes).
+// response to w. An error means the payload itself was unusable.
 func (h Handler) Run(r io.Reader, w io.Writer) error {
 	raw, err := io.ReadAll(io.LimitReader(r, maxInput))
 	if err != nil {
@@ -57,41 +92,89 @@ func (h Handler) Run(r io.Reader, w io.Writer) error {
 	}
 	ev.ProjectDir = h.ProjectDir
 
-	if ev.Phase == event.PhasePre {
-		ev.Verdict = h.Decider.Decide(ev)
+	timeout := h.Timeout
+	if timeout == 0 {
+		timeout = 500 * time.Millisecond
 	}
-	// Record before answering: if the audit write fails we want the caller to
-	// know, rather than letting an unaudited action through silently.
-	if err := h.Recorder.Record(ev); err != nil {
-		return fmt.Errorf("record event: %w", err)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	var warning string
+	verdict, err := h.submit(ctx, ev)
+	if err != nil {
+		verdict = h.fallback(ev)
+		if ev.Phase == event.PhasePre {
+			ev.Verdict = verdict
+		}
+		if serr := h.Spool.Record(ev); serr != nil {
+			// Neither the server nor the spool has this event: the action
+			// would be unaudited. Fail closed refuses it; the other modes
+			// let it through and tell the user.
+			if h.FailMode == FailClosed && ev.Phase == event.PhasePre {
+				verdict = closedVerdict("the audit spool is not writable either")
+			}
+			warning = fmt.Sprintf("AgentGate could not record this action (server: %v; spool: %v).", err, serr)
+		}
 	}
 	if ev.Phase != event.PhasePre {
-		return nil // post hooks only observe
+		verdict = event.Verdict{} // post hooks only observe
 	}
-	return writeDecision(w, ev.Decision, ev.Reason)
+	return writeOutput(w, verdict, warning)
 }
 
-// writeDecision prints the PreToolUse JSON response.
+func (h Handler) submit(ctx context.Context, ev event.Event) (event.Verdict, error) {
+	if h.Server == nil {
+		return event.Verdict{}, fmt.Errorf("no server configured")
+	}
+	return h.Server.Submit(ctx, ev)
+}
+
+// fallback decides when the server can't.
+func (h Handler) fallback(ev event.Event) event.Verdict {
+	if ev.Phase != event.PhasePre {
+		return event.Verdict{}
+	}
+	switch h.FailMode {
+	case FailOpen:
+		return event.Verdict{Decision: event.Allow, Rule: "fail-open", Severity: "low",
+			Reason: "AgentGate server unreachable; allowed without a policy check (fail-open)."}
+	case FailClosed:
+		return closedVerdict("the AgentGate server is unreachable")
+	}
+	if h.Local == nil {
+		return closedVerdict("no local policy is available")
+	}
+	d, err := h.Local()
+	if err != nil {
+		return closedVerdict(fmt.Sprintf("the local policy failed to load: %v", err))
+	}
+	return d.Decide(ev)
+}
+
+func closedVerdict(why string) event.Verdict {
+	return event.Verdict{Decision: event.Deny, Rule: "fail-closed", Severity: "high",
+		Reason: fmt.Sprintf("AgentGate denied this because %s. Ask the user to run `agentgate serve`.", why)}
+}
+
+// writeOutput prints the hook's JSON response, if any.
 //
-// For Allow we print nothing. An explicit "allow" tells Claude Code to skip
-// its own permission prompt, which would let AgentGate *loosen* the user's
-// existing permissions. A guardrail should only ever tighten them, so "allow"
-// here means "no objection": Claude Code's normal permission flow still runs.
-func writeDecision(w io.Writer, d event.Decision, reason string) error {
-	if d == event.Allow || d == "" {
+// For Allow we print no decision. An explicit "allow" tells Claude Code to
+// skip its own permission prompt, which would let AgentGate *loosen* the
+// user's existing permissions. A guardrail should only ever tighten them, so
+// "allow" here means "no objection": Claude Code's normal permission flow
+// still runs. A warning goes in systemMessage, which the user sees.
+func writeOutput(w io.Writer, v event.Verdict, warning string) error {
+	var out claudeOutput
+	if v.Decision == event.Deny || v.Decision == event.Ask {
+		out.HookSpecificOutput = &claudeDecision{
+			HookEventName:            "PreToolUse",
+			PermissionDecision:       string(v.Decision),
+			PermissionDecisionReason: v.Reason,
+		}
+	}
+	out.SystemMessage = warning
+	if out.HookSpecificOutput == nil && out.SystemMessage == "" {
 		return nil
 	}
-	return json.NewEncoder(w).Encode(claudeOutput{HookSpecificOutput: claudeDecision{
-		HookEventName:            "PreToolUse",
-		PermissionDecision:       string(d),
-		PermissionDecisionReason: reason,
-	}})
-}
-
-// AllowAll is a Decider with no policy. It is the step-1 placeholder and the
-// fail-open fallback.
-type AllowAll struct{}
-
-func (AllowAll) Decide(event.Event) event.Verdict {
-	return event.Verdict{Decision: event.Allow}
+	return json.NewEncoder(w).Encode(out)
 }
