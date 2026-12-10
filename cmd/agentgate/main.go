@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/dhillonsg17/agentgate/internal/hook"
+	"github.com/dhillonsg17/agentgate/internal/identity"
 	"github.com/dhillonsg17/agentgate/internal/policy"
 	"github.com/dhillonsg17/agentgate/internal/server"
 	"github.com/dhillonsg17/agentgate/internal/store"
@@ -65,6 +66,7 @@ func runHook() int {
 	h := hook.Handler{
 		Server:     &hook.Client{BaseURL: envOr("AGENTGATE_SERVER", "http://"+defaultAddr)},
 		Spool:      hook.Spool{Path: envOr("AGENTGATE_SPOOL", dataPath("spool.jsonl"))},
+		Identity:   identity.FileCache{Dir: dataPath("sessions"), Next: identity.Local{}},
 		FailMode:   mode,
 		Local:      func() (hook.Decider, error) { return loadEngine(os.Getenv("AGENTGATE_POLICY")) },
 		ProjectDir: os.Getenv("CLAUDE_PROJECT_DIR"),

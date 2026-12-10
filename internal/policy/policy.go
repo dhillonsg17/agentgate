@@ -38,6 +38,12 @@ type Match struct {
 	// Tools the rule applies to, e.g. Bash, Read, WebFetch, mcp__github__*.
 	Tools []string `yaml:"tools"`
 
+	// Humans restricts the rule to actions on behalf of these principals
+	// (globs over the human subject, e.g. "*@contractor.example"). Local
+	// identity is self-asserted, so use this to add restrictions, never to
+	// grant exceptions: anyone can set their git email to an admin's.
+	Humans []string `yaml:"humans"`
+
 	// Conditions on a shell command (one simple command, after unwrapping
 	// sudo/env/bash -c and friends). Setting any of these means the rule only
 	// matches shell commands.

@@ -41,6 +41,10 @@ func newEnv(t *testing.T) *env {
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	// The isolated $HOME gets its own global git identity.
+	if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte("[user]\n\temail = e2e@example.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	return &env{t: t, bin: bin, home: home, addr: freeAddr(t)}
 }
 
@@ -170,6 +174,21 @@ func TestEndToEnd(t *testing.T) {
 	}
 	if d := e.events("decision=deny"); len(d) != 1 || d[0]["rule"] != "destructive-delete" || d[0]["source"] != "server" {
 		t.Errorf("deny query: %v", d)
+	}
+
+	// Identity: resolved on the endpoint, cached per session, queryable.
+	host, _ := os.Hostname()
+	byHuman := e.events("human=e2e@example.com&machine=" + host)
+	if len(byHuman) != 4 {
+		t.Fatalf("human+machine query returned %d events, want 4", len(byHuman))
+	}
+	id, _ := byHuman[0]["identity"].(map[string]any)
+	agent, _ := id["agent"].(map[string]any)
+	if agent["sub"] != "e2e" || agent["iss"] != "agent:claude-code" {
+		t.Errorf("agent principal = %v", agent)
+	}
+	if _, err := os.Stat(filepath.Join(e.home, ".agentgate", "sessions", "e2e.json")); err != nil {
+		t.Errorf("identity cache not written: %v", err)
 	}
 
 	// Server down: each fail mode, and everything lands in the spool.

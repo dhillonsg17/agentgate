@@ -1,7 +1,8 @@
 // Package server is the local policy decision point and audit writer.
 //
 //	POST /v1/events   ingest one event; pre events get a verdict back
-//	GET  /v1/events   query the audit log
+//	GET  /v1/events   query the audit log (session, human, machine, tool,
+//	                  phase, decision, rule, since, after, limit)
 //	GET  /healthz
 package server
 
@@ -93,7 +94,12 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if ev.Phase == event.PhasePre && !dup {
-		s.Log.Info("decision", "seq", seq, "decision", ev.Decision, "rule", ev.Rule, "tool", ev.Tool, "session", ev.SessionID)
+		var human string
+		if ev.Identity != nil {
+			human = ev.Identity.Human.Subject
+		}
+		s.Log.Info("decision", "seq", seq, "decision", ev.Decision, "rule", ev.Rule, "tool", ev.Tool,
+			"human", human, "session", ev.SessionID)
 	}
 	writeJSON(w, IngestResponse{Seq: seq, Duplicate: dup, Verdict: ev.Verdict})
 }
@@ -106,6 +112,8 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request) {
 		Phase:     event.Phase(q.Get("phase")),
 		Decision:  event.Decision(q.Get("decision")),
 		Rule:      q.Get("rule"),
+		Human:     q.Get("human"),
+		Machine:   q.Get("machine"),
 	}
 	var err error
 	if v := q.Get("since"); v != "" {

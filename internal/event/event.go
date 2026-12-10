@@ -7,6 +7,8 @@ package event
 import (
 	"encoding/json"
 	"time"
+
+	"github.com/dhillonsg17/agentgate/internal/identity"
 )
 
 // Phase is where in a tool call's lifecycle an event was observed.
@@ -40,6 +42,9 @@ type Event struct {
 	CWD            string `json:"cwd"`
 	ProjectDir     string `json:"project_dir,omitempty"`
 	PermissionMode string `json:"permission_mode,omitempty"`
+
+	// Who and what performed the action.
+	Identity *identity.Identity `json:"identity,omitempty"`
 
 	// The action itself.
 	Tool  string          `json:"tool"`

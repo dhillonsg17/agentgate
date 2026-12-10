@@ -18,6 +18,7 @@ import (
 	_ "modernc.org/sqlite" // pure Go: no cgo, so the binary cross-compiles
 
 	"github.com/dhillonsg17/agentgate/internal/event"
+	"github.com/dhillonsg17/agentgate/internal/identity"
 )
 
 // Fixed-width UTC timestamps sort correctly as text.
@@ -107,6 +108,15 @@ var migrations = []string{
 		BEGIN SELECT RAISE(ABORT, 'audit log is append-only'); END;
 	CREATE TRIGGER events_no_delete BEFORE DELETE ON events
 		BEGIN SELECT RAISE(ABORT, 'audit log is append-only'); END;`,
+
+	// v2: identity. The full claims are kept as JSON; the subjects people
+	// filter on are also columns so they can be indexed.
+	`ALTER TABLE events ADD COLUMN human_sub   TEXT NOT NULL DEFAULT '';
+	ALTER TABLE events ADD COLUMN human_iss   TEXT NOT NULL DEFAULT '';
+	ALTER TABLE events ADD COLUMN machine_sub TEXT NOT NULL DEFAULT '';
+	ALTER TABLE events ADD COLUMN identity    TEXT NOT NULL DEFAULT '';
+	CREATE INDEX events_human ON events(human_sub, seq);
+	CREATE INDEX events_machine ON events(machine_sub, seq);`,
 }
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -144,16 +154,27 @@ func (s *Store) Append(ctx context.Context, ev event.Event, source string, now t
 	if input == "" {
 		input = "null"
 	}
+	var humanSub, humanIss, machineSub, idJSON string
+	if id := ev.Identity; id != nil {
+		humanSub, humanIss, machineSub = id.Human.Subject, id.Human.Issuer, id.Machine.Subject
+		b, err := json.Marshal(id)
+		if err != nil {
+			return 0, false, err
+		}
+		idJSON = string(b)
+	}
 	err = s.db.QueryRowContext(ctx, `
 		INSERT INTO events (received_at, source, time, phase, agent, session_id, tool_use_id,
 			subagent_id, cwd, project_dir, permission_mode, tool, input,
-			decision, rule, severity, reason, error, duration_ms)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+			decision, rule, severity, reason, error, duration_ms,
+			human_sub, human_iss, machine_sub, identity)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT DO NOTHING
 		RETURNING seq`,
 		now.UTC().Format(timeFormat), source, ev.Time.UTC().Format(timeFormat), ev.Phase, ev.Agent,
 		ev.SessionID, ev.ToolUseID, ev.SubagentID, ev.CWD, ev.ProjectDir, ev.PermissionMode,
 		ev.Tool, input, ev.Decision, ev.Rule, ev.Severity, ev.Reason, ev.Error, ev.DurationMS,
+		humanSub, humanIss, machineSub, idJSON,
 	).Scan(&seq)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, true, nil
@@ -168,6 +189,8 @@ type Filter struct {
 	Phase     event.Phase
 	Decision  event.Decision
 	Rule      string
+	Human     string // human principal subject, e.g. an email
+	Machine   string // machine principal subject (hostname)
 	Since     time.Time
 	// AfterSeq returns records with seq > AfterSeq, oldest first (for
 	// tailing). Without it, the most recent Limit records are returned,
@@ -198,6 +221,12 @@ func (s *Store) Query(ctx context.Context, f Filter) ([]Record, error) {
 	if f.Rule != "" {
 		add("rule = ?", f.Rule)
 	}
+	if f.Human != "" {
+		add("human_sub = ?", f.Human)
+	}
+	if f.Machine != "" {
+		add("machine_sub = ?", f.Machine)
+	}
 	if !f.Since.IsZero() {
 		add("time >= ?", f.Since.UTC().Format(timeFormat))
 	}
@@ -213,7 +242,7 @@ func (s *Store) Query(ctx context.Context, f Filter) ([]Record, error) {
 		order = "ASC"
 	}
 	q := `SELECT seq, received_at, source, time, phase, agent, session_id, tool_use_id, subagent_id,
-		cwd, project_dir, permission_mode, tool, input, decision, rule, severity, reason, error, duration_ms
+		cwd, project_dir, permission_mode, tool, input, decision, rule, severity, reason, error, duration_ms, identity
 		FROM events`
 	if len(where) > 0 {
 		q += " WHERE " + strings.Join(where, " AND ")
@@ -228,15 +257,21 @@ func (s *Store) Query(ctx context.Context, f Filter) ([]Record, error) {
 	var out []Record
 	for rows.Next() {
 		var r Record
-		var recv, ts, input string
+		var recv, ts, input, idJSON string
 		if err := rows.Scan(&r.Seq, &recv, &r.Source, &ts, &r.Phase, &r.Agent, &r.SessionID, &r.ToolUseID,
 			&r.SubagentID, &r.CWD, &r.ProjectDir, &r.PermissionMode, &r.Tool, &input,
-			&r.Decision, &r.Rule, &r.Severity, &r.Reason, &r.Error, &r.DurationMS); err != nil {
+			&r.Decision, &r.Rule, &r.Severity, &r.Reason, &r.Error, &r.DurationMS, &idJSON); err != nil {
 			return nil, err
 		}
 		r.ReceivedAt, _ = time.Parse(timeFormat, recv)
 		r.Time, _ = time.Parse(timeFormat, ts)
 		r.Input = json.RawMessage(input)
+		if idJSON != "" {
+			r.Identity = new(identity.Identity)
+			if err := json.Unmarshal([]byte(idJSON), r.Identity); err != nil {
+				return nil, fmt.Errorf("seq %d: decode identity: %w", r.Seq, err)
+			}
+		}
 		out = append(out, r)
 	}
 	if err := rows.Err(); err != nil {

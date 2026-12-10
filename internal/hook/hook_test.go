@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/dhillonsg17/agentgate/internal/event"
+	"github.com/dhillonsg17/agentgate/internal/identity"
 )
 
 type fixedDecider struct{ v event.Verdict }
@@ -232,5 +233,31 @@ func TestSpoolAppends(t *testing.T) {
 	}
 	if fi, _ := os.Stat(path); fi.Mode().Perm() != 0o600 {
 		t.Fatalf("spool perms = %v, want 0600", fi.Mode().Perm())
+	}
+}
+
+type fakeIdentity struct{ got identity.Request }
+
+func (f *fakeIdentity) Resolve(_ context.Context, r identity.Request) identity.Identity {
+	f.got = r
+	return identity.Identity{Human: identity.Principal{Issuer: "test", Subject: "dev@example.com"}}
+}
+
+func TestRunAttachesIdentity(t *testing.T) {
+	srv := &fakeServer{err: errDown}
+	spool := &memRecorder{}
+	ids := &fakeIdentity{}
+	h := Handler{Server: srv, Spool: spool, Identity: ids, FailMode: FailOpen}
+	if err := h.Run(bytes.NewReader(fixture(t, "pre_bash.json")), &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if ids.got.SessionID != "sess-1" || ids.got.CWD != "/work/proj" || ids.got.Agent != "claude-code" {
+		t.Errorf("resolver got %+v", ids.got)
+	}
+	// Both the server request and the spooled copy carry the identity.
+	for _, ev := range []event.Event{srv.seen[0], spool.events[0]} {
+		if ev.Identity == nil || ev.Identity.Human.Subject != "dev@example.com" {
+			t.Errorf("identity missing: %+v", ev.Identity)
+		}
 	}
 }

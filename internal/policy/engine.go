@@ -45,10 +45,18 @@ func (e *Engine) Decide(ev event.Event) event.Verdict {
 	project = filepath.Clean(project)
 	acts := e.actions(ev)
 
+	var human string
+	if ev.Identity != nil {
+		human = ev.Identity.Human.Subject
+	}
+
 	best := event.Verdict{Decision: event.Allow}
 	for i := range e.rules {
 		r := &e.rules[i]
 		if best.Rule != "" && rank[r.Decision] <= rank[best.Decision] {
+			continue
+		}
+		if len(r.Match.Humans) > 0 && (human == "" || !anyGlob(r.Match.Humans, human)) {
 			continue
 		}
 		for _, a := range acts {

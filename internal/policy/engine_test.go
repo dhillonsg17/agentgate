@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/dhillonsg17/agentgate/internal/event"
+	"github.com/dhillonsg17/agentgate/internal/identity"
 )
 
 const (
@@ -335,6 +336,41 @@ func TestMatchPath(t *testing.T) {
 	for _, c := range cases {
 		if got := matchPath(c.pat, c.path, home); got != c.want {
 			t.Errorf("matchPath(%q, %q) = %v, want %v", c.pat, c.path, got, c.want)
+		}
+	}
+}
+
+func TestHumansCondition(t *testing.T) {
+	p, err := Parse([]byte(`version: 1
+rules:
+  - id: contractors-no-push
+    decision: deny
+    severity: high
+    reason: Contractors open pull requests instead of pushing.
+    match:
+      humans: ["*@contractor.example"]
+      tools: [Bash]
+      commands: [git]
+      subcommands: [push]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := NewEngine(p, home)
+	as := func(human string) event.Event {
+		ev := bash("git push origin feature")
+		if human != "" {
+			ev.Identity = &identity.Identity{Human: identity.Principal{Subject: human}}
+		}
+		return ev
+	}
+	for human, want := range map[string]event.Decision{
+		"alice@contractor.example": event.Deny,
+		"bob@employer.example":     event.Allow,
+		"":                         event.Allow, // no identity: a humans rule can't match
+	} {
+		if got := e.Decide(as(human)).Decision; got != want {
+			t.Errorf("%q: got %s, want %s", human, got, want)
 		}
 	}
 }

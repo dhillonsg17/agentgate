@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/dhillonsg17/agentgate/internal/event"
+	"github.com/dhillonsg17/agentgate/internal/identity"
 )
 
 // maxInput bounds how much stdin we read. A Write tool call carries the whole
@@ -58,8 +59,12 @@ func ParseFailMode(s string) (FailMode, error) {
 // Handler wires the server, the local fallback and the spool to Claude
 // Code's hook protocol.
 type Handler struct {
-	Server   Submitter
-	Spool    Recorder
+	Server Submitter
+	Spool  Recorder
+	// Identity attributes each event. The hook runs on the endpoint, so it
+	// is where local identity can be observed; the server stores the claims
+	// as asserted (see identity.Principal.Verified).
+	Identity identity.Resolver
 	FailMode FailMode
 	// Local loads the policy for FailLocal. It is only called when the server
 	// is unreachable, so the common path doesn't pay to parse the policy.
@@ -91,6 +96,14 @@ func (h Handler) Run(r io.Reader, w io.Writer) error {
 		return err
 	}
 	ev.ProjectDir = h.ProjectDir
+	if h.Identity != nil {
+		// Own budget (the git lookup has a 1s cap), so a slow lookup on a
+		// cache miss doesn't eat the server round trip's timeout.
+		id := h.Identity.Resolve(context.Background(), identity.Request{
+			Agent: ev.Agent, SessionID: ev.SessionID, SubagentID: ev.SubagentID, CWD: ev.CWD,
+		})
+		ev.Identity = &id
+	}
 
 	timeout := h.Timeout
 	if timeout == 0 {
