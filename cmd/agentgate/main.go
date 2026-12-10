@@ -121,21 +121,28 @@ func runServe(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	// Replay events the hook spooled while we were down, now and periodically
-	// (the hook also spools on a transient timeout while we're up).
+	// Replay events the hook spooled while we were down. The backlog goes in
+	// before we serve, so it lands in the chain ahead of new events and a
+	// healthy server is a caught-up one. Hooks that connect meanwhile wait
+	// in the listen backlog or fall back to the spool. After that, replay
+	// periodically: the hook also spools on a transient timeout.
+	replay := func() {
+		if n, err := srv.ReplaySpool(ctx, *spoolPath); err != nil {
+			log.Warn("replay spool", "err", err)
+		} else if n > 0 {
+			log.Info("replayed spooled events", "count", n)
+		}
+	}
+	replay()
 	go func() {
 		t := time.NewTicker(10 * time.Second)
 		defer t.Stop()
 		for {
-			if n, err := srv.ReplaySpool(ctx, *spoolPath); err != nil {
-				log.Warn("replay spool", "err", err)
-			} else if n > 0 {
-				log.Info("replayed spooled events", "count", n)
-			}
 			select {
 			case <-ctx.Done():
 				return
 			case <-t.C:
+				replay()
 			}
 		}
 	}()
