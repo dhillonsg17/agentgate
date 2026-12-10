@@ -184,3 +184,5 @@ make gif       # re-record docs/demo.gif (needs vhs)
 ---
 
 Built with [Claude Code](https://claude.com/claude-code). It seemed right to build a governance layer for coding agents with one, and the agent's own tool calls are the kind of thing AgentGate records.
+
+MIT licensed; see [LICENSE](LICENSE).
