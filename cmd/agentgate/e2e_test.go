@@ -334,3 +334,37 @@ func TestVerifyCLI(t *testing.T) {
 		t.Fatalf("bad anchor: exit %d", code)
 	}
 }
+
+func TestLogCLI(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs the binary")
+	}
+	e := newEnv(t)
+	e.startServer()
+	e.hook(pre("a", "Bash", rmRoot))
+	e.hook(pre("b", "Bash", ls))
+	e.hook(pre("c", "Bash", curl))
+	run := func(args ...string) string {
+		cmd := exec.Command(e.bin, append([]string{"log"}, args...)...)
+		cmd.Env = e.environ()
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("log %v: %v", args, err)
+		}
+		return string(out)
+	}
+	out := run("-decision", "deny")
+	if !strings.Contains(out, "DENY") || !strings.Contains(out, "rm -rf /") || strings.Contains(out, "curl") {
+		t.Errorf("via server, deny filter:\n%s", out)
+	}
+	if n := strings.Count(run("-n", "2"), "\n"); n != 2 {
+		t.Errorf("-n 2 printed %d lines", n)
+	}
+
+	// Server down: falls back to the database file, read-only.
+	e.stopServer()
+	out = run("-human", "e2e@example.com", "-json")
+	if n := strings.Count(out, "\n"); n != 3 || !strings.Contains(out, `"hash"`) {
+		t.Errorf("via db, json:\n%s", out)
+	}
+}
