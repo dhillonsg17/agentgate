@@ -3,6 +3,7 @@
 //	POST /v1/events   ingest one event; pre events get a verdict back
 //	GET  /v1/events   query the audit log (session, human, machine, tool,
 //	                  phase, decision, rule, since, after, limit)
+//	GET  /v1/head     current hash-chain head, for anchoring elsewhere
 //	GET  /healthz
 package server
 
@@ -57,6 +58,7 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/events", s.ingest)
 	mux.HandleFunc("GET /v1/events", s.query)
+	mux.HandleFunc("GET /v1/head", s.head)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok\n") })
 	return mux
 }
@@ -144,6 +146,16 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request) {
 		recs = []store.Record{}
 	}
 	writeJSON(w, QueryResponse{Events: recs})
+}
+
+func (s *Server) head(w http.ResponseWriter, r *http.Request) {
+	h, err := s.Store.Head(r.Context())
+	if err != nil {
+		s.Log.Error("head", "err", err)
+		httpError(w, http.StatusInternalServerError, "head")
+		return
+	}
+	writeJSON(w, h)
 }
 
 // parseSince accepts RFC 3339 or a duration ago, like 15m or 24h.

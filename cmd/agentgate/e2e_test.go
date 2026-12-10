@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -15,6 +16,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	_ "modernc.org/sqlite"
 )
 
 // These tests build the real binary and drive it the way Claude Code does:
@@ -279,4 +282,55 @@ func TestHookLatency(t *testing.T) {
 	measure(append(baselines,
 		scenario{"hook, server down, local", func() { e.hook(pre("", "Bash", rmRoot), spool) }},
 	))
+}
+
+func TestVerifyCLI(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs the binary")
+	}
+	e := newEnv(t)
+	e.startServer()
+	for _, id := range []string{"a", "b", "c"} {
+		e.hook(pre(id, "Bash", ls))
+	}
+	r, err := http.Get("http://" + e.addr + "/v1/head")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var head struct {
+		Seq  int64  `json:"seq"`
+		Hash string `json:"hash"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&head)
+	_ = r.Body.Close()
+	e.stopServer()
+
+	db := filepath.Join(e.home, ".agentgate", "events.db")
+	anchor := fmt.Sprintf("%d:%s", head.Seq, head.Hash)
+	verify := func(args ...string) (int, string) {
+		cmd := exec.Command(e.bin, append([]string{"verify", "-db", db}, args...)...)
+		out, _ := cmd.CombinedOutput()
+		return cmd.ProcessState.ExitCode(), string(out)
+	}
+	if code, out := verify("-anchor", anchor); code != 0 || !strings.Contains(out, "OK: 3 records") {
+		t.Fatalf("intact log: exit %d\n%s", code, out)
+	}
+
+	// An attacker with file access drops the triggers and edits a decision.
+	raw, err := sql.Open("sqlite", db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{"DROP TRIGGER events_no_update", "UPDATE events SET rule = 'nothing-to-see' WHERE seq = 2"} {
+		if _, err := raw.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = raw.Close()
+	if code, out := verify(); code != 1 || !strings.Contains(out, "seq 2 was modified") {
+		t.Fatalf("tampered log: exit %d\n%s", code, out)
+	}
+	if code, _ := verify("-anchor", "nope"); code != 2 {
+		t.Fatalf("bad anchor: exit %d", code)
+	}
 }

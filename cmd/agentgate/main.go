@@ -28,6 +28,7 @@ const usage = `agentgate: identity, policy and audit for AI agent actions
 Usage:
   agentgate serve [flags]   run the local policy server and audit log
   agentgate hook            read a Claude Code hook payload on stdin, print a decision
+  agentgate verify [flags]  check the audit log's hash chain
 
 Environment (hook):
   AGENTGATE_SERVER     server URL (default http://127.0.0.1:7777)
@@ -49,6 +50,8 @@ func main() {
 		code = runHook()
 	case "serve":
 		code = runServe(os.Args[2:])
+	case "verify":
+		code = runVerify(os.Args[2:])
 	case "-h", "--help", "help":
 		fmt.Print(usage)
 	default:

@@ -181,7 +181,7 @@ func TestMigrateFromV1(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(migrations[0] + "; PRAGMA user_version = 1;"); err != nil {
+	if _, err := db.Exec(migrations[0].sql + "; PRAGMA user_version = 1;"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`INSERT INTO events (received_at, source, time, phase, agent, session_id, tool_use_id, cwd, tool, input)
@@ -202,6 +202,17 @@ func TestMigrateFromV1(t *testing.T) {
 	got, err := s.Query(context.Background(), Filter{})
 	if err != nil || len(got) != 1 || got[0].SessionID != "old" || got[0].Identity != nil {
 		t.Fatalf("after migrate: %+v %v", got, err)
+	}
+	// The pre-chain row was chained during the upgrade, and new rows extend it.
+	if _, _, err := s.Append(context.Background(), ev("t1", event.PhasePre, event.Allow), SourceServer, t0); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := s.Verify(context.Background(), nil); err != nil || !res.OK() || res.Rows != 2 {
+		t.Fatalf("verify after migrate: %+v %v", res, err)
+	}
+	// And the append-only triggers came back.
+	if _, err := s.db.Exec("UPDATE events SET rule = 'x'"); err == nil {
+		t.Fatal("update allowed after migration")
 	}
 }
 
